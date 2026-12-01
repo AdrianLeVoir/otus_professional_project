@@ -46,3 +46,15 @@ flowchart LR
 | [03. Восстановление](docs/03-recovery.md) | Ansible, порядок зависимостей, возврат ролей |
 | [04. Restic и PITR](docs/04-restic.md) | Резервирование, изолированный restore, WAL |
 | [05. Failover и failback](docs/05-failover.md) | Перенос Web/API/БД на Nyx и безопасный возврат |
+
+## Автоматизация
+
+| Раздел | Содержание |
+|---|---|
+| [Ansible playbooks](ansible/defense/) | Inventory, управление сервисами, switchover, failover и Restic |
+| [Скрипты управления](scripts/defense/) | Запуск аварийных сценариев и восстановления |
+| [Пример конфигурации](config.example.json) | Обезличенные параметры локального окружения |
+
+Конфигурация конкретной инфраструктуры создаётся локально через
+`python3 configure.py config.local.json`. Пароли, ключи, журналы и состояние
+инцидентов не хранятся в репозитории.

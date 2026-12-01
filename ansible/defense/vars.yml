@@ -1,0 +1,20 @@
+allowed:
+  methida:
+    containers: [anna-prod-calendar-bot-1, anna-prod-web-1, anna-prod-api-1, anna-prod-db-1]
+    timers: [anna-deploy.timer, otus-anna-backup.timer, otus-dr-uploads-sync.timer]
+    services: []
+  nyx:
+    containers: [otus-anna-dr-web-1, otus-anna-dr-api-1, anna-standby-db-1]
+    timers: [otus-pgaf-archive-aletheia.timer, otus-pgaf-monitor-restic-verify.timer, otus-pgaf-monitor-startup-drill.timer, otus-pgaf-pitr-periodic-drill.timer, otus-pgaf-wal-partial-quarantine.timer, otus-pgaf-wal-restic.timer, otus-pgaf-wal-restore-verify.timer, otus-vault-mirror.timer]
+    services: []
+  rhea:
+    containers: []
+    timers: [otus-pgaf-encrypted-mirror-autopull.timer, otus-pgaf-escrow-restore-drill.timer, otus-pgaf-mirror-scrub.timer]
+    services: [otus-anna-dr-forward.service]
+  aletheia:
+    containers: []
+    timers: [anna-web-standby-backup.timer, otus-aletheia-restore-verify.timer, otus-pgaf-monitor-offsite.timer, otus-pgaf-monitor-wal-sync.timer]
+    services: [otus-pgaf-monitor-wal-receive.service, pgaf-monitor.service]
+rhea_rules:
+  - [DOCKER-USER, -s, 172.21.0.2/32, -d, 192.0.2.10/32, -p, tcp, -m, multiport, --dports, '80,1337', -m, comment, --comment, OTUS-DEFENSE-ANNA-ONLY, -j, REJECT, --reject-with, tcp-reset]
+  - [INPUT, -s, 172.21.0.2/32, -d, 172.21.0.1/32, -p, tcp, -m, multiport, --dports, '18990,18991', -m, comment, --comment, OTUS-DEFENSE-ANNA-ONLY, -j, REJECT, --reject-with, tcp-reset]

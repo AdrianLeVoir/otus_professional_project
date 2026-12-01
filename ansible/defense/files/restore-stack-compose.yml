@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    pull_policy: never
+    restart: "no"
+    env_file: db.env
+    mem_limit: 512m
+    networks: [lab]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d strapi_prod"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  api:
+    image: anna-prod-api:latest
+    pull_policy: never
+    restart: "no"
+    env_file: api.env
+    mem_limit: 2g
+    networks: [lab]
+    volumes:
+      - ./source/anna_web/strapi/public/uploads:/opt/app/public/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:1337/_health"]
+      interval: 5s
+      timeout: 4s
+      start_period: 30s
+      retries: 24
+  web:
+    image: anna-prod-web:latest
+    pull_policy: never
+    restart: "no"
+    mem_limit: 1g
+    networks: [lab]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+networks:
+  lab:
+    internal: true

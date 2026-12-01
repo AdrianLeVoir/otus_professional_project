@@ -1,0 +1,107 @@
+---
+- name: OTUS | Full Stack Disaster Recovery из Restic Aletheia на Nyx
+  hosts: nyx
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Проверить локальные образы без скачивания
+      ansible.builtin.command:
+        argv: [docker, image, inspect, "{{ item }}", --format, "{% raw %}{{.Id}}{% endraw %}"]
+      loop: [postgres:16-alpine, anna-prod-api:latest, anna-prod-web:latest]
+      changed_when: false
+      check_mode: false
+    - name: Проверить доступность Restic на Aletheia
+      delegate_to: aletheia
+      ansible.builtin.command:
+        argv: [test, -r, /usr/local/sbin/backup-anna-standby.sh]
+      changed_when: false
+      check_mode: false
+    - name: Развернуть изолированный стенд только по подтверждению
+      when: otus_restore_lab | default(false) | bool and not ansible_check_mode
+      block:
+        - name: Создать уникальный временный каталог на Nyx
+          ansible.builtin.tempfile:
+            state: directory
+            path: /var/tmp
+            prefix: otus-restic-stack-
+          register: lab
+        - name: Определить отдельный Compose project
+          ansible.builtin.set_fact:
+            project: "otus-restic-{{ lab.path | basename | regex_replace('^otus-restic-stack-', '') | lower }}"
+            started: "{{ lookup('pipe','date +%s') | int }}"
+        - name: Подготовить конфигурацию изолированного Compose
+          ansible.builtin.copy:
+            src: files/restore-stack-compose.yml
+            dest: "{{ lab.path }}/compose.yml"
+            mode: '0600'
+        - name: Передать архив Aletheia → Cassandra → Nyx (без локального сохранения)
+          delegate_to: localhost
+          become: false
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              ssh -o BatchMode=yes -o StrictHostKeyChecking=yes aletheia 'sudo -n bash -s' < {{ (playbook_dir + '/files/stream-restic-backup.sh') | quote }} | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyx 'sudo -n tee {{ (lab.path + "/backup.tar.gz") | quote }} >/dev/null'
+            executable: /bin/bash
+          register: transfer
+          changed_when: true
+        - name: Показать идентификатор и возраст снапшота
+          ansible.builtin.debug:
+            msg: "{{ transfer.stderr_lines | select('match','^SNAPSHOT_ID=') | list }}"
+        - name: Извлечь исходники, дамп и медиа, создать локальные тестовые credentials
+          ansible.builtin.script:
+            cmd: "files/restore-stack-prepare.py {{ lab.path | quote }}"
+            executable: /usr/bin/python3
+          register: prepared
+          changed_when: true
+        - ansible.builtin.debug:
+            var: prepared.stdout_lines
+        - name: Запустить только изолированную базу PostgreSQL
+          ansible.builtin.command:
+            argv: [docker, compose, -p, "{{ project }}", -f, "{{ lab.path }}/compose.yml", up, -d, --wait, --wait-timeout, '90', db]
+          changed_when: true
+        - name: Восстановить реальный дамп в новую базу
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              docker compose -p {{ project | quote }} -f {{ (lab.path + '/compose.yml') | quote }} exec -T -u postgres db pg_restore -U postgres -d strapi_prod --exit-on-error --no-owner --no-acl < {{ (lab.path + '/strapi_prod.dump') | quote }}
+            executable: /bin/bash
+          changed_when: true
+        - name: Поднять Strapi и Next.js с healthcheck
+          ansible.builtin.command:
+            argv: [docker, compose, -p, "{{ project }}", -f, "{{ lab.path }}/compose.yml", up, -d, --wait, --wait-timeout, '180']
+          changed_when: true
+        - name: Проверить БД, страницу, API медиа и SHA256
+          ansible.builtin.script:
+            cmd: "files/restore-stack-verify.py {{ lab.path | quote }} {{ project | quote }}"
+            executable: /usr/bin/python3
+          register: validation
+          changed_when: false
+          failed_when: validation.rc != 0 or 'FULLSTACK_RESTORE=PASS' not in validation.stdout
+        - ansible.builtin.debug:
+            var: validation.stdout_lines
+        - name: Измерить длительность до валидации (не production RTO)
+          ansible.builtin.debug:
+            msg: "LAB_RESTORE_SECONDS={{ (lookup('pipe','date +%s') | int) - (started | int) }}"
+      always:
+        - name: Удалить только созданный изолированный Compose project и его volumes
+          ansible.builtin.command:
+            argv: [docker, compose, -p, "{{ project }}", -f, "{{ lab.path }}/compose.yml", down, --volumes, --timeout, '20']
+          register: cleanup
+          changed_when: true
+          when: project is defined and lab is defined and lab.path is defined
+        - name: Убедиться, что временный проект больше не содержит контейнеров
+          ansible.builtin.command:
+            argv: [docker, ps, -aq, --filter, "label=com.docker.compose.project={{ project }}"]
+          register: remaining
+          changed_when: false
+          failed_when: remaining.stdout | length > 0
+          when: project is defined
+        - name: Удалить выделенный scratch каталог только после успешной очистки
+          ansible.builtin.file:
+            path: "{{ lab.path }}"
+            state: absent
+          when: lab is defined and lab.path is defined and (project is not defined or (cleanup is defined and cleanup.rc == 0 and remaining is defined and remaining.stdout == ''))
+        - name: Подтвердить очистку
+          ansible.builtin.debug:
+            msg: LAB_CLEANUP=PASS
+          when: project is defined and cleanup is defined and cleanup.rc == 0 and remaining is defined and remaining.stdout == ''

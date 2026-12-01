@@ -1,0 +1,72 @@
+---
+- name: OTUS | Активация и остановка резервного Web/API
+  hosts: nyx
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - dr_action in ['start','stop']
+          - otus_apply | default(false) | bool or ansible_check_mode
+    - name: Проверить конфигурацию Compose без раскрытия env
+      ansible.builtin.command:
+        argv: [docker, compose, -f, /var/lib/otus-anna-dr/compose.yml, config, --quiet]
+      changed_when: false
+      check_mode: false
+    - name: Проверить fencing основного стека (контейнеры остановлены и restart=no)
+      delegate_to: methida
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{% raw %}{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}{% endraw %}", "{{ item }}"]
+      loop: [anna-prod-web-1, anna-prod-api-1, anna-prod-calendar-bot-1, anna-prod-db-1]
+      register: fenced
+      changed_when: false
+      failed_when: fenced.stdout != 'exited no'
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Проверить блокировку автоматического deploy
+      delegate_to: methida
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item }}", -p, ActiveState, --value]
+      loop: [anna-deploy.timer, anna-deploy.service, otus-dr-uploads-sync.timer, otus-dr-uploads-sync.service]
+      register: stopped_unit
+      changed_when: false
+      failed_when: stopped_unit.stdout not in ['inactive','failed']
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Получить фактическое состояние PGAF
+      delegate_to: aletheia
+      become_user: postgres
+      ansible.builtin.command:
+        argv: [pg_autoctl, show, state, --pgdata, /var/lib/postgresql/monitor, --json]
+      register: pgaf
+      changed_when: false
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Подтвердить единственный writer Nyx
+      ansible.builtin.assert:
+        that:
+          - rows | length == 2
+          - m.assigned_group_state == 'demoted'
+          - m.health == 0
+          - n.health == 1
+          - n.current_group_state in ['wait_primary','primary']
+          - n.assigned_group_state == n.current_group_state
+      vars:
+        rows: "{{ pgaf.stdout | from_json }}"
+        m: "{{ rows | selectattr('nodehost','equalto','192.0.2.10') | first }}"
+        n: "{{ rows | selectattr('nodehost','equalto','192.0.2.20') | first }}"
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Проверить PostgreSQL Nyx непосредственно
+      ansible.builtin.command:
+        argv: [docker, exec, -u, postgres, anna-standby-db-1, psql, -U, postgres, -Atqc, "select pg_is_in_recovery(),current_setting('transaction_read_only');", postgres]
+      register: writer
+      changed_when: false
+      failed_when: writer.stdout != 'f|off'
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Запустить резервный стек с ожиданием healthcheck
+      ansible.builtin.command:
+        argv: [docker, compose, -f, /var/lib/otus-anna-dr/compose.yml, up, -d, --wait, --wait-timeout, '180']
+      changed_when: true
+      when: dr_action == 'start' and not ansible_check_mode
+    - name: Остановить только резервный Web/API перед failback
+      ansible.builtin.command:
+        argv: [docker, compose, -f, /var/lib/otus-anna-dr/compose.yml, stop, --timeout, '60']
+      changed_when: true
+      when: dr_action == 'stop' and not ansible_check_mode

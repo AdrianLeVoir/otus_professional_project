@@ -1,0 +1,15 @@
+
+# Локальные настройки, журналы и состояние аварий
+/.runtime/
+/.runtime-build-*/
+/config.local.json
+**/Журналы/
+**/Состояние/
+**/__pycache__/
+*.pyc
+*.log
+.env
+*.env
+*.pem
+*.key
+**/.configured

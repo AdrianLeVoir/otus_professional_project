@@ -1,0 +1,61 @@
+---
+- name: OTUS | Валидация резервного приложения
+  hosts: nyx
+  gather_facts: false
+  tasks:
+    - name: Проверить резервные контейнеры
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{% raw %}{{.State.Health.Status}}{% endraw %}", "{{ item }}"]
+      loop: [otus-anna-dr-web-1, otus-anna-dr-api-1]
+      register: dr_health
+      changed_when: false
+      failed_when: dr_health.stdout != 'healthy'
+      check_mode: false
+    - name: Проверить запись в временную таблицу PostgreSQL с ROLLBACK (не RPO)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -u
+          - postgres
+          - anna-standby-db-1
+          - psql
+          - -X
+          - -v
+          - ON_ERROR_STOP=1
+          - -Atqc
+          - "BEGIN; CREATE TEMP TABLE otus_failover_probe (id integer); INSERT INTO otus_failover_probe VALUES (1); SELECT count(*) FROM otus_failover_probe; ROLLBACK;"
+          - strapi_prod
+      register: write_probe
+      changed_when: false
+      failed_when: write_probe.stdout != '1'
+      when: not ansible_check_mode
+- name: OTUS | Валидация маршрута из Rhea
+  hosts: rhea
+  gather_facts: false
+  tasks:
+    - name: Web/API через резервный SSH-транспорт
+      ansible.builtin.command:
+        argv: [docker, exec, npm-app-1, curl, -fsS, --max-time, '8', -o, /dev/null, -w, '%{http_code}', "{{ item.url }}"]
+      loop:
+        - {url: 'http://172.21.0.1:18990/healthz', code: '200'}
+        - {url: 'http://172.21.0.1:18991/_health', code: '204'}
+      register: probe
+      changed_when: false
+      failed_when: probe.rc != 0 or probe.stdout != item.code
+      check_mode: false
+- name: OTUS | Внешний HTTPS с Cassandra
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Подтвердить публичный HTTPS
+      ansible.builtin.command:
+        argv: [curl, -fsS, --max-time, '12', -o, /dev/null, -w, '%{http_code} %{ssl_verify_result}', 'https://anna.example.invalid/']
+      register: public
+      changed_when: false
+      until: public.rc == 0 and public.stdout == '200 0'
+      retries: 12
+      delay: 5
+      check_mode: false

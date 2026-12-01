@@ -1,0 +1,9 @@
+{
+  "methida_ip": "192.0.2.10",
+  "nyx_ip": "192.0.2.20",
+  "rhea_ip": "192.0.2.30",
+  "aletheia_ip": "192.0.2.40",
+  "public_domain": "anna.example.invalid",
+  "admin_domain": "admin.anna.example.invalid",
+  "ssh_user": "otus-admin"
+}

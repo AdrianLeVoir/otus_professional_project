@@ -1,0 +1,74 @@
+---
+- name: "{{ route.domain }} | прочитать текущие настройки"
+  ansible.builtin.uri:
+    url: "{{ npm_base }}/nginx/proxy-hosts/{{ route.id }}"
+    headers:
+      Authorization: "Bearer {{ npm_login.json.token }}"
+    status_code: 200
+    use_proxy: false
+    follow_redirects: none
+  register: npm_route
+  no_log: true
+  check_mode: false
+- name: "{{ route.domain }} | проверка точного upstream и восьми API locations"
+  ansible.builtin.assert:
+    that:
+      - npm_route.json.domain_names == [route.domain]
+      - npm_route.json.enabled | bool
+      - npm_route.json.forward_scheme == 'http'
+      - npm_route.json.locations | length == 0
+      - (npm_route.json.forward_host == '192.0.2.10' and npm_route.json.forward_port | int == route.primary_port) or (npm_route.json.forward_host == '172.21.0.1' and npm_route.json.forward_port | int == route.dr_port)
+      - (npm_route.json.advanced_config.count('http://192.0.2.10:1337') + npm_route.json.advanced_config.count('http://172.21.0.1:18991')) == route.api_routes
+      - npm_route.json.advanced_config.count('http://192.0.2.10:1337') in [0,route.api_routes]
+      - npm_route.json.advanced_config.count('http://172.21.0.1:18991') in [0,route.api_routes]
+  no_log: true
+- name: "{{ route.domain }} | сохранить все параметры, меняя лишь upstream"
+  ansible.builtin.set_fact:
+    target_host: "{{ '172.21.0.1' if edge_action == 'nyx' else '192.0.2.10' }}"
+    target_port: "{{ route.dr_port if edge_action == 'nyx' else route.primary_port }}"
+    target_advanced: "{{ npm_route.json.advanced_config | replace('http://192.0.2.10:1337','http://172.21.0.1:18991') if edge_action == 'nyx' else npm_route.json.advanced_config | replace('http://172.21.0.1:18991','http://192.0.2.10:1337') }}"
+  no_log: true
+  when: edge_action != 'check'
+- name: "{{ route.domain }} | PUT через штатный API, не редактируя сгенерированные файлы"
+  ansible.builtin.uri:
+    url: "{{ npm_base }}/nginx/proxy-hosts/{{ route.id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ npm_login.json.token }}"
+    body_format: json
+    body:
+      forward_host: "{{ target_host }}"
+      forward_port: "{{ target_port | int }}"
+      advanced_config: "{{ target_advanced }}"
+    status_code: 200
+    use_proxy: false
+    follow_redirects: none
+  register: npm_changed
+  no_log: true
+  changed_when: true
+  when: edge_action != 'check' and not ansible_check_mode and (npm_route.json.forward_host != target_host or npm_route.json.forward_port | int != target_port | int or npm_route.json.advanced_config != target_advanced)
+- name: "{{ route.domain }} | повторно прочитать и проверить результат"
+  ansible.builtin.uri:
+    url: "{{ npm_base }}/nginx/proxy-hosts/{{ route.id }}"
+    headers:
+      Authorization: "Bearer {{ npm_login.json.token }}"
+    status_code: 200
+    use_proxy: false
+    follow_redirects: none
+  register: npm_after
+  no_log: true
+  when: edge_action != 'check' and not ansible_check_mode
+- name: "{{ route.domain }} | подтвердить upstream, TLS, SSO и прочие неизменённые параметры"
+  ansible.builtin.assert:
+    that:
+      - npm_after.json.forward_host == target_host
+      - npm_after.json.forward_port | int == target_port | int
+      - npm_after.json.advanced_config == target_advanced
+      - npm_after.json.certificate_id == npm_route.json.certificate_id
+      - npm_after.json.ssl_forced == npm_route.json.ssl_forced
+      - npm_after.json.access_list_id == npm_route.json.access_list_id
+      - npm_after.json.domain_names == npm_route.json.domain_names
+      - npm_after.json.locations == npm_route.json.locations
+      - npm_after.json.enabled == npm_route.json.enabled
+  no_log: true
+  when: edge_action != 'check' and not ansible_check_mode

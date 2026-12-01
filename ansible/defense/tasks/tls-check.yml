@@ -1,0 +1,21 @@
+---
+- name: Проверить TLS-пару PostgreSQL вне каталога pgdata (без вывода ключа)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -u
+      - postgres
+      - "{{ 'anna-prod-db-1' if inventory_hostname == 'methida' else 'anna-standby-db-1' }}"
+      - bash
+      - -ceu
+      - |
+        d=/var/lib/postgresql/data
+        test -s "$d/server.crt" && test -s "$d/server.key"
+        test "$(stat -c %a "$d/server.key")" = 600
+        openssl x509 -in "$d/server.crt" -checkend 86400 -noout
+        test "$(openssl x509 -in "$d/server.crt" -pubkey -noout | sha256sum)" = "$(openssl pkey -in "$d/server.key" -pubout | sha256sum)"
+        echo TLS_PAIR_OK
+  register: tls_check
+  changed_when: false
+  check_mode: false

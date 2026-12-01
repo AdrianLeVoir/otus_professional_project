@@ -1,0 +1,36 @@
+---
+- name: OTUS | Изолированное восстановление из резервной копии на Aletheia
+  hosts: aletheia
+  gather_facts: false
+  tasks:
+    - name: Проверить существующую службу изолированного restore
+      ansible.builtin.command:
+        argv: [systemctl, show, otus-aletheia-restore-verify.service, -p, LoadState, -p, ActiveState, -p, Result]
+      register: service_state
+      changed_when: false
+      check_mode: false
+    - ansible.builtin.debug:
+        var: service_state.stdout_lines
+    - name: Не запускать повторный restore одновременно с активным
+      ansible.builtin.assert:
+        that:
+          - "'LoadState=loaded' in service_state.stdout"
+          - "'ActiveState=inactive' in service_state.stdout"
+      when: otus_restore_lab | default(false) | bool
+    - name: Запустить действующий изолированный restore verifier
+      ansible.builtin.systemd_service:
+        name: otus-aletheia-restore-verify.service
+        state: started
+      when: otus_restore_lab | default(false) | bool
+    - name: Проверить фактический результат восстановления
+      ansible.builtin.command:
+        argv: [systemctl, show, otus-aletheia-restore-verify.service, -p, Result, --value]
+      register: restore_result
+      changed_when: false
+      failed_when: restore_result.stdout != 'success'
+      when: otus_restore_lab | default(false) | bool and not ansible_check_mode
+    - name: Время последней проверенной копии
+      ansible.builtin.command:
+        argv: [cat, /var/lib/otus-aletheia-restore-verified.utc]
+      changed_when: false
+      check_mode: false

@@ -1,0 +1,60 @@
+---
+- name: OTUS | Управляемый возврат primary на Methida
+  hosts: aletheia
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Подтвердить разрешённый сценарий
+      ansible.builtin.assert:
+        that:
+          - incident.host == 'methida'
+          - otus_apply | default(false) | bool or ansible_check_mode
+    - name: Получить роли из PGAutoFailover
+      become_user: postgres
+      ansible.builtin.command:
+        argv: [pg_autoctl, show, state, --pgdata, /var/lib/postgresql/monitor, --json]
+      register: monitor
+      changed_when: false
+      check_mode: false
+    - name: Разобрать состояние
+      ansible.builtin.set_fact:
+        nodes: "{{ monitor.stdout | from_json }}"
+    - name: Проверить обе ноды
+      ansible.builtin.assert:
+        that:
+          - nodes | length == 2
+          - nodes | selectattr('nodehost','equalto','192.0.2.10') | list | length == 1
+          - nodes | selectattr('nodehost','equalto','192.0.2.20') | list | length == 1
+    - name: Выделить роли
+      ansible.builtin.set_fact:
+        m: "{{ nodes | selectattr('nodehost','equalto','192.0.2.10') | first }}"
+        n: "{{ nodes | selectattr('nodehost','equalto','192.0.2.20') | first }}"
+    - name: Защитный gate — два здоровых узла, совпадение LSN и timeline
+      ansible.builtin.assert:
+        that:
+          - m.health == 1 and n.health == 1
+          - m.current_group_state == 'secondary' and m.assigned_group_state == 'secondary'
+          - n.current_group_state == 'primary' and n.assigned_group_state == 'primary'
+          - m.reported_lsn == n.reported_lsn
+          - m.reported_tli == n.reported_tli
+      when: not ansible_check_mode
+    - name: Выполнить штатный switchover, без принудительного promotion
+      become_user: postgres
+      ansible.builtin.command:
+        argv: [pg_autoctl, perform, switchover, --pgdata, /var/lib/postgresql/monitor, --wait, '180']
+      register: switchover_result
+      changed_when: true
+      failed_when: switchover_result.rc not in [0, 12]
+      when: not ansible_check_mode
+    - name: Подтвердить фактическую сходимость ролей после switchover (без повторного переключения)
+      become_user: postgres
+      ansible.builtin.command:
+        argv: [pg_autoctl, show, state, --pgdata, /var/lib/postgresql/monitor, --json]
+      register: converged
+      changed_when: false
+      until: >-
+        (converged.stdout | from_json | selectattr('nodehost','equalto','192.0.2.10') | selectattr('current_group_state','equalto','primary') | selectattr('assigned_group_state','equalto','primary') | selectattr('health','equalto',1) | list | length == 1) and
+        (converged.stdout | from_json | selectattr('nodehost','equalto','192.0.2.20') | selectattr('current_group_state','equalto','secondary') | selectattr('assigned_group_state','equalto','secondary') | selectattr('health','equalto',1) | list | length == 1)
+      retries: 48
+      delay: 5
+      when: not ansible_check_mode

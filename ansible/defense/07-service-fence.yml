@@ -1,0 +1,21 @@
+---
+- name: OTUS | Управление restart policy только сервисов Anna на Methida
+  hosts: methida
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [vars.yml]
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Проверить точный список контейнеров и допустимые политики
+      ansible.builtin.assert:
+        that:
+          - incident.containers | sort == allowed.methida.containers | sort
+          - fence_action in ['fence','unfence']
+          - restart_policies.keys() | list | sort == incident.containers | sort
+          - restart_policies.values() | list | difference(['no','unless-stopped','always','on-failure']) | length == 0
+    - name: Запретить автоматический запуск старого стека или вернуть исходные политики
+      ansible.builtin.command:
+        argv: [docker, update, "--restart={{ 'no' if fence_action == 'fence' else restart_policies[item] }}", "{{ item }}"]
+      loop: "{{ incident.containers }}"
+      changed_when: true
+      when: not ansible_check_mode

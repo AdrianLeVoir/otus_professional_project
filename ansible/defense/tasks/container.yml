@@ -1,0 +1,23 @@
+---
+- name: "{{ container_action }} | {{ container_name }} | прочитать состояние Docker"
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{% raw %}{{.State.Status}}{% endraw %}", "{{ container_name }}"]
+  register: container_before
+  changed_when: false
+  check_mode: false
+
+- name: "{{ container_action }} | {{ container_name }} | применить"
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'stop', '--timeout', ('120' if container_name in ['anna-prod-db-1','anna-standby-db-1'] else '30'), container_name] if container_action == 'stop' else ['docker', 'start', container_name] }}"
+  when: (container_action == 'stop' and container_before.stdout == 'running') or (container_action == 'start' and container_before.stdout != 'running')
+  changed_when: true
+
+- name: "{{ container_name }} | дождаться требуемого состояния и healthcheck"
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{% raw %}{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}{% endraw %}", "{{ container_name }}"]
+  register: container_after
+  changed_when: false
+  until: (container_after.stdout is match('^exited ')) if container_action == 'stop' else (container_after.stdout in ['running healthy', 'running none'] or (skip_health | default(false) | bool and container_after.stdout is match('^running ')))
+  retries: 45
+  delay: 4
+  when: not ansible_check_mode

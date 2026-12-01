@@ -1,0 +1,49 @@
+---
+- name: OTUS | Поэтапное восстановление ранее работавших компонентов
+  hosts: otus_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [vars.yml]
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Проверить фазу восстановления
+      ansible.builtin.assert:
+        that:
+          - recovery_phase in ['dependencies', 'database', 'application', 'finish']
+    - name: Запустить управляющие службы в обратном порядке
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+      loop: "{{ incident.services | reverse | list }}"
+      when: recovery_phase == 'dependencies'
+    - name: Запустить только сохранённый контейнер PostgreSQL
+      ansible.builtin.include_tasks: tasks/container.yml
+      vars:
+        container_action: start
+        skip_health: true
+      loop: "{{ incident.containers | select('in', ['anna-prod-db-1','anna-standby-db-1']) | list }}"
+      loop_control:
+        loop_var: container_name
+      when: recovery_phase == 'database'
+    - name: Запустить приложение после проверки топологии БД
+      ansible.builtin.include_tasks: tasks/container.yml
+      vars:
+        container_action: start
+      loop: "{{ incident.containers | reject('in', ['anna-prod-db-1','anna-standby-db-1']) | reverse | list }}"
+      loop_control:
+        loop_var: container_name
+      when: recovery_phase == 'application'
+    - name: Удалить правила аварийного испытания
+      ansible.builtin.include_tasks: tasks/rule.yml
+      vars:
+        rule_action: remove
+      loop: "{{ incident.rules }}"
+      loop_control:
+        loop_var: rule_spec
+      when: recovery_phase == 'finish'
+    - name: Вернуть исходно активные таймеры
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+      loop: "{{ incident.timers }}"
+      when: recovery_phase == 'finish'

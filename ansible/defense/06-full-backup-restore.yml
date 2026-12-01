@@ -1,0 +1,29 @@
+---
+- name: OTUS | Полное восстановление SQL-дампа из Restic в отдельный PostgreSQL
+  hosts: aletheia
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Проверить необходимые инструменты PostgreSQL и Restic
+      ansible.builtin.command:
+        argv: [test, -x, "{{ item }}"]
+      loop: [/usr/lib/postgresql/16/bin/initdb, /usr/lib/postgresql/16/bin/pg_restore, /usr/lib/postgresql/16/bin/pg_ctl, /usr/bin/restic]
+      changed_when: false
+      check_mode: false
+    - name: Проверить отсутствие параллельного штатного restore
+      ansible.builtin.command:
+        argv: [systemctl, is-active, otus-aletheia-restore-verify.service]
+      register: existing_restore
+      changed_when: false
+      failed_when: existing_restore.stdout != 'inactive'
+      check_mode: false
+    - name: Реально восстановить дамп в изолированном кластере без TCP
+      ansible.builtin.script: files/restore-postgres.sh
+      register: isolated_restore
+      changed_when: true
+      failed_when: isolated_restore.rc != 0 or 'ISOLATED_PG_RESTORE=PASS' not in isolated_restore.stdout or 'LAB_CLEANUP=PASS' not in isolated_restore.stdout
+      when: otus_restore_lab | default(false) | bool and not ansible_check_mode
+    - name: Вывести измеримые результаты восстановления
+      ansible.builtin.debug:
+        var: isolated_restore.stdout_lines
+      when: otus_restore_lab | default(false) | bool and not ansible_check_mode

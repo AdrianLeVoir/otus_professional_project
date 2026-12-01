@@ -1,0 +1,13 @@
+---
+- name: Проверить точную область воздействия и явное подтверждение
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == incident.host
+      - incident.host in allowed
+      - ansible_play_hosts_all | length == 1
+      - incident.containers | difference(allowed[inventory_hostname].containers) | length == 0
+      - incident.timers | difference(allowed[inventory_hostname].timers) | length == 0
+      - incident.services | difference(allowed[inventory_hostname].services) | length == 0
+      - (incident.rules == []) or (inventory_hostname == 'rhea' and incident.rules == rhea_rules)
+      - otus_apply | default(false) | bool or ansible_check_mode
+    fail_msg: "Область воздействия не разрешена. Используйте штатный сценарий с подтверждением."

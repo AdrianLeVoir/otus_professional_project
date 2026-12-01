@@ -1,0 +1,44 @@
+---
+- name: OTUS | Управляемая остановка сервисов одного узла
+  hosts: otus_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [vars.yml]
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - ansible.builtin.include_tasks: tasks/tls-check.yml
+      when: inventory_hostname in ['methida','nyx']
+    - name: Приостановить только ранее активные таймеры проекта
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ incident.timers }}"
+    - name: Дождаться завершения текущих backup/deploy заданий
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item | regex_replace('[.]timer$', '.service') }}", -p, ActiveState, --value]
+      register: job_state
+      changed_when: false
+      until: job_state.stdout in ['inactive', 'failed']
+      retries: 40
+      delay: 3
+      loop: "{{ incident.timers }}"
+      when: not ansible_check_mode
+    - name: Изолировать только маршруты Anna
+      ansible.builtin.include_tasks: tasks/rule.yml
+      vars:
+        rule_action: add
+      loop: "{{ incident.rules }}"
+      loop_control:
+        loop_var: rule_spec
+    - name: Остановить контейнеры в порядке зависимостей
+      ansible.builtin.include_tasks: tasks/container.yml
+      vars:
+        container_action: stop
+      loop: "{{ incident.containers }}"
+      loop_control:
+        loop_var: container_name
+    - name: Остановить выделенные службы проекта
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ incident.services }}"

@@ -1,0 +1,28 @@
+---
+- name: OTUS | Финальная копия uploads после остановки приложения
+  hosts: methida
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.assert:
+        that: otus_apply | default(false) | bool or ansible_check_mode
+    - name: Проверить, что основной Web/API не пишет в volume
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{% raw %}{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}{% endraw %}", "{{ item }}"]
+      loop: [anna-prod-web-1, anna-prod-api-1]
+      register: app
+      changed_when: false
+      failed_when: app.stdout != 'exited no'
+      when: not ansible_check_mode
+    - name: Выполнить штатную синхронизацию uploads на Nyx
+      ansible.builtin.systemd_service:
+        name: otus-dr-uploads-sync.service
+        state: started
+      when: not ansible_check_mode
+    - name: Проверить результат синхронизации
+      ansible.builtin.command:
+        argv: [systemctl, show, otus-dr-uploads-sync.service, -p, Result, --value]
+      register: sync
+      changed_when: false
+      failed_when: sync.stdout != 'success'
+      when: not ansible_check_mode

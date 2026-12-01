@@ -1,0 +1,77 @@
+---
+- name: OTUS | Функциональная проверка после восстановления
+  hosts: otus_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_tasks: tasks/tls-check.yml
+      when: inventory_hostname in ['methida','nyx']
+    - name: Проверить read-write primary и локальное состояние реплики
+      ansible.builtin.command:
+        argv: [docker, exec, -u, postgres, "{{ 'anna-prod-db-1' if inventory_hostname == 'methida' else 'anna-standby-db-1' }}", psql, -U, postgres, -Atqc, "select pg_is_in_recovery(),current_setting('transaction_read_only');", postgres]
+      register: db_state
+      changed_when: false
+      until: db_state.stdout == ('f|off' if inventory_hostname == 'methida' else 't|on')
+      retries: 12
+      delay: 5
+      when: inventory_hostname in ['methida','nyx']
+      check_mode: false
+    - name: Проверить активный поток WAL на Nyx
+      ansible.builtin.command:
+        argv: [docker, exec, -u, postgres, anna-standby-db-1, psql, -U, postgres, -Atqc, "select status from pg_stat_wal_receiver;", postgres]
+      register: wal
+      changed_when: false
+      until: wal.stdout == 'streaming'
+      retries: 12
+      delay: 5
+      when: inventory_hostname == 'nyx'
+      check_mode: false
+    - name: Проверить фактические ответы backend из NPM
+      ansible.builtin.command:
+        argv: [docker, exec, npm-app-1, curl, -fsS, --max-time, '8', -o, /dev/null, -w, '%{http_code}', "{{ item.url }}"]
+      register: backend
+      changed_when: false
+      until: backend.rc == 0 and backend.stdout == item.code
+      retries: 12
+      delay: 5
+      loop:
+        - {url: 'http://192.0.2.10:80/healthz', code: '200'}
+        - {url: 'http://192.0.2.10:1337/_health', code: '204'}
+      when: inventory_hostname == 'rhea'
+      check_mode: false
+    - name: Проверить доступность наблюдаемости через реальные health endpoints
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ item.container }}", wget, -qO-, "{{ item.url }}"]
+      register: component
+      changed_when: false
+      until: component.rc == 0
+      retries: 10
+      delay: 5
+      loop:
+        - {container: prometheus, url: 'http://127.0.0.1:9090/-/ready'}
+        - {container: alertmanager, url: 'http://127.0.0.1:9093/-/ready'}
+        - {container: grafana, url: 'http://127.0.0.1:3000/api/health'}
+        - {container: loki, url: 'http://127.0.0.1:3100/ready'}
+      when: inventory_hostname == 'rhea'
+      check_mode: false
+    - name: Проверить PGAF monitor
+      ansible.builtin.command:
+        argv: [systemctl, is-active, pgaf-monitor.service]
+      changed_when: false
+      when: inventory_hostname == 'aletheia'
+      check_mode: false
+- name: OTUS | Внешний HTTPS с Cassandra
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Проверить доступность публичного URL и валидность TLS
+      ansible.builtin.command:
+        argv: [curl, -fsS, --max-time, '12', -o, /dev/null, -w, '%{http_code} %{ssl_verify_result}', 'https://anna.example.invalid/']
+      register: public
+      changed_when: false
+      until: public.rc == 0 and public.stdout == '200 0'
+      retries: 12
+      delay: 5
+      check_mode: false

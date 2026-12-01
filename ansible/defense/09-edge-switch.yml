@@ -1,0 +1,54 @@
+---
+- name: OTUS | Переключить исключительно Anna через локальный NPM API
+  hosts: rhea
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    npm_base: http://127.0.0.1:81/api
+  tasks:
+    - name: Проверить допустимое действие
+      ansible.builtin.assert:
+        that:
+          - edge_action in ['check','nyx','methida']
+          - edge_action == 'check' or otus_apply | default(false) | bool
+    - name: Получить токен NPM через локальный API
+      ansible.builtin.uri:
+        url: "{{ npm_base }}/tokens"
+        method: POST
+        body_format: json
+        body:
+          identity: "{{ npm_identity }}"
+          secret: "{{ npm_secret }}"
+        status_code: 200
+        use_proxy: false
+        follow_redirects: none
+      register: npm_login
+      no_log: true
+      check_mode: false
+    - name: Убедиться, что получен токен (при 2FA нужен API-токен)
+      ansible.builtin.assert:
+        that: npm_login.json.token is defined
+        fail_msg: "NPM не выдал токен. Проверьте локальную авторизацию."
+      no_log: true
+    - name: Проверить оба backend до смены маршрута
+      ansible.builtin.command:
+        argv: [docker, exec, npm-app-1, curl, -fsS, --max-time, '8', -o, /dev/null, -w, '%{http_code}', "{{ item.url }}"]
+      loop: "{{ [{'url':'http://172.21.0.1:18990/healthz','code':'200'},{'url':'http://172.21.0.1:18991/_health','code':'204'}] if edge_action == 'nyx' else [{'url':'http://192.0.2.10:80/healthz','code':'200'},{'url':'http://192.0.2.10:1337/_health','code':'204'}] }}"
+      register: backend
+      changed_when: false
+      until: backend.rc == 0 and backend.stdout == item.code
+      retries: 12
+      delay: 5
+      when: edge_action != 'check'
+    - name: Проверить и переключить конкретные proxy hosts
+      ansible.builtin.include_tasks: tasks/npm-route.yml
+      loop:
+        - {id: 30, domain: anna.example.invalid, primary_port: 80, dr_port: 18990, api_routes: 8}
+        - {id: 40, domain: admin.anna.example.invalid, primary_port: 1337, dr_port: 18991, api_routes: 0}
+      loop_control:
+        loop_var: route
+    - name: Проверить итоговый nginx config
+      ansible.builtin.command:
+        argv: [docker, exec, npm-app-1, nginx, -t]
+      changed_when: false
+      when: edge_action != 'check'

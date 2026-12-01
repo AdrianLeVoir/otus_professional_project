@@ -1,0 +1,17 @@
+all:
+  children:
+    otus_nodes:
+      hosts:
+        methida:
+          ansible_ssh_common_args: '-J nyx -o BatchMode=yes -o StrictHostKeyChecking=yes'
+        nyx:
+          ansible_ssh_common_args: '-o BatchMode=yes -o StrictHostKeyChecking=yes'
+        rhea:
+          ansible_ssh_common_args: '-J nyx -o BatchMode=yes -o StrictHostKeyChecking=yes'
+          ansible_ssh_args: '-C -o ControlMaster=no -o ControlPersist=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3'
+        aletheia:
+          ansible_ssh_common_args: '-o BatchMode=yes -o StrictHostKeyChecking=yes'
+      vars:
+        ansible_user: otus-admin
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_become: true

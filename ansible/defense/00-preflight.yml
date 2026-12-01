@@ -1,0 +1,37 @@
+---
+- name: OTUS | Read-only доступ и наблюдаемость
+  hosts: otus_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Проверить Ansible SSH и Python
+      ansible.builtin.ping:
+    - name: Проверить привилегии
+      ansible.builtin.command: id -u
+      register: uid
+      changed_when: false
+      check_mode: false
+    - ansible.builtin.assert:
+        that: uid.stdout == '0'
+    - name: Состояние Docker (только имена и состояние, без secrets)
+      ansible.builtin.command:
+        argv: [docker, ps, --format, "{% raw %}{{.Names}} {{.Status}}{% endraw %}"]
+      register: docker_state
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname != 'aletheia'
+    - name: Проверить защищённые контейнеры наблюдаемости
+      ansible.builtin.assert:
+        that: "item in docker_state.stdout"
+      loop: "{{ ['prometheus','grafana','loki','alertmanager','npm-app-1','blackbox-exporter','node-exporter'] if inventory_hostname == 'rhea' else ['anna-prod-alloy-1'] }}"
+      when: inventory_hostname in ['methida','rhea']
+    - name: Проверить PostgreSQL monitor
+      ansible.builtin.command:
+        argv: [systemctl, is-active, pgaf-monitor.service]
+      changed_when: false
+      check_mode: false
+      when: inventory_hostname == 'aletheia'
+
+
+    - ansible.builtin.include_tasks: tasks/tls-check.yml
+      when: inventory_hostname in ['methida', 'nyx']
