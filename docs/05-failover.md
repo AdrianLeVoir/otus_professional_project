@@ -17,7 +17,7 @@ flowchart LR
         N2 --> P2[("Nyx · единственный RW")]
         M2["Methida · старый стек остановлен / fenced"]
     end
-    NORMAL -. проверенный переход .-> DR
+    NORMAL -. целевой переход .-> DR
     classDef primary fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef reserve fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef off fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
